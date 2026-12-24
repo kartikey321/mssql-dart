@@ -225,6 +225,96 @@ group('P6', () {
   });
 });
 
+// ── Review follow-ups: a client-side failure must not kill a healthy session ──
+//
+// P6's ArgumentError is raised while the request is still being built, before
+// any byte reaches the socket, so the TDS stream is still in sync. Earlier the
+// catch-all in query()/queryMultiple()/queryStream() marked the connection dead
+// anyway, and inside transaction() that also discarded the session.
+
+group('client-side failure keeps the session', () {
+  final longName = 'x' * 128;
+
+  test('query(): connection stays usable after ArgumentError', () async {
+    final conn = await _connect();
+    addTearDown(conn.close);
+    await expectLater(
+      conn.query('SELECT @$longName AS n', {longName: 1}),
+      throwsArgumentError,
+    );
+    expect(conn.isOpen, isTrue);
+    final r = await conn.query('SELECT 1 AS one');
+    expect(r[0]['one'], equals(1));
+  });
+
+  test('queryMultiple(): connection stays usable after ArgumentError', () async {
+    final conn = await _connect();
+    addTearDown(conn.close);
+    await expectLater(
+      conn.queryMultiple('SELECT @$longName AS n', {longName: 1}),
+      throwsArgumentError,
+    );
+    expect(conn.isOpen, isTrue);
+    final r = await conn.query('SELECT 2 AS two');
+    expect(r[0]['two'], equals(2));
+  });
+
+  test('queryStream(): connection stays usable after ArgumentError', () async {
+    final conn = await _connect();
+    addTearDown(conn.close);
+    await expectLater(
+      conn.queryStream('SELECT @$longName AS n', {longName: 1}).toList(),
+      throwsArgumentError,
+    );
+    expect(conn.isOpen, isTrue);
+    final r = await conn.query('SELECT 3 AS three');
+    expect(r[0]['three'], equals(3));
+  });
+
+  test('transaction(): ArgumentError surfaces, rolls back, session survives',
+      () async {
+    final conn = await _connect();
+    addTearDown(conn.close);
+    await conn.execute(
+        "IF OBJECT_ID('tempdb..#tx_keep') IS NOT NULL DROP TABLE #tx_keep");
+    await conn.execute('CREATE TABLE #tx_keep (id INT)');
+    await expectLater(
+      conn.transaction((c) async {
+        await c.execute('INSERT INTO #tx_keep VALUES (1)');
+        await c.query('SELECT @$longName AS n', {longName: 1});
+      }),
+      throwsArgumentError,
+    );
+    expect(conn.isOpen, isTrue);
+    final r = await conn.query('SELECT COUNT(*) AS c FROM #tx_keep');
+    expect(r[0]['c'], equals(0), reason: 'the insert must have been rolled back');
+  });
+});
+
+// ── Review follow-up: the connect timeout must not bound query execution ─────
+//
+// readTimeout bounds the handshake and login (see C3). It used to stay set on
+// the buffer for the life of the connection, so any query slower than the
+// connect timeout to return its first byte killed a healthy session.
+
+group('connect timeout does not apply to queries', () {
+  test('a query slower than the connect timeout still succeeds', () async {
+    final conn = await MssqlConnection.connect(
+      host: _host,
+      port: _port,
+      user: _user,
+      password: _pass,
+      encrypt: true,
+      trustServerCertificate: true,
+      timeout: const Duration(seconds: 2),
+    );
+    addTearDown(conn.close);
+    final r = await conn.query("WAITFOR DELAY '00:00:03'; SELECT 1 AS one");
+    expect(r[0]['one'], equals(1));
+    expect(conn.isOpen, isTrue);
+  });
+});
+
 // ── C1: _upgradeTls() hangs forever when server goes silent during TLS ────────
 
 group('C1', () {

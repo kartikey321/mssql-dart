@@ -29,6 +29,7 @@ class TdsBuffer {
   // through a SecureSocket; _sealedBytes counts plaintext bytes added to it.
   bool _tlsWrapAware;
   int _sealedBytes = 0;
+  int _bytesWritten = 0;
 
   /// Set by the legacy TLS bridge (see [RecordGate]); `null` on plain and
   /// strict-TLS connections, which fall back to a fixed delay.
@@ -138,6 +139,7 @@ class TdsBuffer {
       final recordsBefore = gate?.count ?? 0;
       _socket.add(pkt);
       _sealedBytes += pkt.length;
+      _bytesWritten += pkt.length;
       await _socket.flush();
       if (_tlsWrapAware && !isLast && gate != null) {
         // Wait until the bridge has forwarded this packet's sealed record
@@ -172,6 +174,12 @@ class TdsBuffer {
   /// Plaintext bytes sealed so far (post-handshake); used to keep message
   /// ends aligned to TLS record wrap boundaries.
   int get sealedBytes => _sealedBytes;
+
+  /// Total bytes handed to the socket over this buffer's lifetime. Unlike
+  /// [sealedBytes] it is never reset, so a caller can compare it before and
+  /// after a request to tell whether any part of the request reached the
+  /// wire (if not, the TDS stream is still in sync).
+  int get bytesWritten => _bytesWritten;
 
   /// Bytes accumulated for the message currently being built (excluding the
   /// reserved packet header). Used to measure a message before sending.

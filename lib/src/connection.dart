@@ -162,6 +162,7 @@ class MssqlConnection {
     _assertOpen();
     _assertNotBusy();
     _busy = true;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       final internal = await TokenStream(_buf).processQueryResponse();
@@ -169,7 +170,9 @@ class MssqlConnection {
     } on MssqlException {
       rethrow;
     } catch (_) {
-      _markDead();
+      // If nothing reached the wire (e.g. a parameter failed client-side
+      // validation) the TDS stream is still in sync: keep the session.
+      if (_buf.bytesWritten != sentBefore) _markDead();
       rethrow;
     } finally {
       _busy = false;
@@ -192,6 +195,7 @@ class MssqlConnection {
     _assertOpen();
     _assertNotBusy();
     _busy = true;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       final sets = await TokenStream(_buf).processAllQueryResponses();
@@ -199,7 +203,9 @@ class MssqlConnection {
     } on MssqlException {
       rethrow;
     } catch (_) {
-      _markDead();
+      // If nothing reached the wire (e.g. a parameter failed client-side
+      // validation) the TDS stream is still in sync: keep the session.
+      if (_buf.bytesWritten != sentBefore) _markDead();
       rethrow;
     } finally {
       _busy = false;
@@ -224,6 +230,7 @@ class MssqlConnection {
     _assertNotBusy();
     _busy = true;
     bool streamCompleted = false;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       await for (final (cols, values)
@@ -238,7 +245,9 @@ class MssqlConnection {
       streamCompleted = true;
       rethrow;
     } finally {
-      if (!streamCompleted && _connected) {
+      // Only a request that reached the wire can leave unread tokens; a
+      // client-side failure before sending keeps the stream in sync.
+      if (!streamCompleted && _connected && _buf.bytesWritten != sentBefore) {
         // Caller broke out early — TDS buffer has unread tokens.
         // Kill the connection to prevent protocol desync and pool poisoning.
         _markDead();
@@ -335,6 +344,11 @@ class MssqlConnection {
     _currentDatabase = loginResult.database;
     _buf.packetSize = loginResult.packetSize;
     await _alignSealedStream();
+    // The read timeout only bounds the handshake and login: a server that
+    // accepts TCP and then goes silent must not hang connect(). Queries
+    // can legitimately take longer than the connect timeout to return
+    // their first byte, so clear it once the session is established.
+    _buf.readTimeout = null;
     _connected = true;
     return this;
     } finally {
@@ -397,6 +411,11 @@ class MssqlConnection {
     _currentDatabase = loginResult.database;
     _buf.packetSize = loginResult.packetSize;
     await _alignSealedStream();
+    // The read timeout only bounds the handshake and login: a server that
+    // accepts TCP and then goes silent must not hang connect(). Queries
+    // can legitimately take longer than the connect timeout to return
+    // their first byte, so clear it once the session is established.
+    _buf.readTimeout = null;
     _connected = true;
     return this;
     } finally {
@@ -490,11 +509,15 @@ class MssqlConnection {
     // rawSocket -> bridgeSide: forward incoming bytes verbatim. No unwrap
     // needed (unlike _upgradeTls's handshake phase) since strict mode has
     // no PRELOGIN envelope at any point.
-    unawaited(rawSocket.listen(
+    //
+    // Do not chain .asFuture() here: it replaces the onError/onDone handlers
+    // registered by listen(), so bridgeSide would never be destroyed when the
+    // server resets the connection and a pending read would hang.
+    rawSocket.listen(
       bridgeSide.add,
       onError: (_) => bridgeSide.destroy(),
       onDone: () => bridgeSide.destroy(),
-    ).asFuture<void>().catchError((Object _) {}));
+    );
 
     // On handshake failure (timeout or certificate error), destroy all bridge
     // sockets so the Dart event loop drains and callers (including retry loops
