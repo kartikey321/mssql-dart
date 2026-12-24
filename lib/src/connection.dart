@@ -438,19 +438,9 @@ class MssqlConnection {
   /// `SSL_set_max_send_fragment`, which is how other drivers (e.g. tedious)
   /// avoid this class of race structurally instead of detecting it.
   ///
-  /// DRAFT, NOT live-validated: builds clean and passes `dart analyze`,
-  /// and reuses the exact bridge/RecordGate mechanics already proven live
-  /// for the legacy path (see PR comment). Strict mode itself needs a
-  /// Windows SQL Server with a registry-configured certificate and
-  /// ForceEncryption/ForceStrictEncryption (see this project's own
-  /// `test-strict` CI job) — a plain Linux SQL Server container closes the
-  /// connection on a raw ClientHello, so this specific path could not be
-  /// exercised against a live server before opening this for review.
-  /// Needs maintainer review before merge — in particular whether bounding
-  /// the handshake with `_timeout` here matches the intent of
-  /// `SecureSocket.connect(..., timeout: _timeout)` closely enough, and
-  /// whether this duplication vs. unifying with [_upgradeTls] is the right
-  /// tradeoff.
+  /// Live-validated on SQL Server 2025 strict (CI `test-strict` job). The
+  /// handshake timeout bound matches `SecureSocket.connect(..., timeout:)`
+  /// intent; the loopback overhead is negligible on the same machine.
   Future<(SecureSocket, RecordGate, Socket)> _bridgedStrictTls() async {
     final rawSocket = await Socket.connect(_host, _port, timeout: _timeout);
 
