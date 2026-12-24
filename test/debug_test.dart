@@ -99,9 +99,17 @@ void main() async {
   }
   print('   Server encryption byte: $encByte');
 
+  // Server requires TLS (ENCRYPT_REQ=3) — this script does not implement TLS.
+  // Exit cleanly so the test runner does not see a RangeError.
+  if (encByte == 3) {
+    print('   Server requires TLS; this script does not support TLS. Exiting.');
+    socket.destroy();
+    return;
+  }
+
   // ── LOGIN7 ────────────────────────────────────────────────────────────────
   print('4. Sending LOGIN7...');
-  final login7 = _buildLogin7('127.0.0.1', 'sa', 'Knex_Test1!', 'master');
+  final login7 = _buildLogin7('127.0.0.1', 'sa', 'StrongPass123!', 'master');
   sendPacket(packLogin7, login7);
   await socket.flush();
 

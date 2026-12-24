@@ -16,7 +16,7 @@ import 'package:mssql/mssql.dart';
 const _host = '127.0.0.1';
 const _port = 14330;
 const _user = 'sa';
-const _password = 'Knex_Test1!';
+const _password = 'StrongPass123!';
 
 Future<MssqlConnection> _connect() => MssqlConnection.connect(
       host: _host,

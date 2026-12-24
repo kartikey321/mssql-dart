@@ -6,7 +6,7 @@ void main() async {
     host: '127.0.0.1',
     port: 14330,
     user: 'sa',
-    password: 'Knex_Test1!',
+    password: 'StrongPass123!',
     database: 'master',
     trustServerCertificate: true,
   );

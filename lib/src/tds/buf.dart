@@ -221,8 +221,13 @@ class TdsBuffer {
     _rPacketType = hdr[0];
     final status = hdr[1];
     final size = (hdr[2] << 8) | hdr[3];
-    _rFinal = (status & statusEOM) != 0;
 
+    if (size < headerSize) {
+      throw StateError('Malformed TDS packet: size=$size < headerSize=$headerSize');
+    }
+    // Assign _rFinal only after the size guard so a malformed packet does not
+    // leave stale state visible if the caller somehow catches the StateError.
+    _rFinal = (status & statusEOM) != 0;
     final bodyLen = size - headerSize;
     final body = bodyLen > 0
         ? Uint8List.fromList(await _reader.readChunk(bodyLen))

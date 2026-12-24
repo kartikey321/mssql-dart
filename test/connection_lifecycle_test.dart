@@ -18,9 +18,9 @@ import 'package:mssql/mssql.dart';
 const _host = '127.0.0.1';
 const _port = 14330;
 const _user = 'sa';
-const _password = 'Knex_Test1!';
+const _password = 'StrongPass123!';
 
-Future<MssqlConnection> openConn({bool encrypt = false}) =>
+Future<MssqlConnection> openConn({bool encrypt = true}) =>
     MssqlConnection.connect(
       host: _host,
       port: _port,
@@ -153,7 +153,7 @@ void main() {
         user: _user,
         password: _password,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         min: 0,
         max: 2,
@@ -205,7 +205,7 @@ void main() {
         port: _port,
         user: _user,
         password: _password,
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       await pool.open();
@@ -219,7 +219,7 @@ void main() {
         port: _port,
         user: _user,
         password: _password,
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         max: 1,
       ));
@@ -243,7 +243,7 @@ void main() {
         port: _port,
         user: _user,
         password: _password,
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         min: 1,
         max: 2,
@@ -263,7 +263,7 @@ void main() {
         port: _port,
         user: _user,
         password: _password,
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       await pool.open();
@@ -279,7 +279,7 @@ void main() {
         port: _port,
         user: _user,
         password: _password,
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       await pool.open();

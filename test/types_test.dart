@@ -4,7 +4,7 @@ import 'package:mssql/mssql.dart';
 // Runs against the dart-mssql Docker container on port 14330.
 // Start with:
 //   docker run -d --name dart-mssql --cap-add SYS_PTRACE \
-//     -e ACCEPT_EULA=1 -e MSSQL_SA_PASSWORD='Knex_Test1!' \
+//     -e ACCEPT_EULA=1 -e MSSQL_SA_PASSWORD='StrongPass123!' \
 //     -p 127.0.0.1:14330:1433 mcr.microsoft.com/azure-sql-edge:latest
 
 late MssqlConnection conn;
@@ -15,9 +15,9 @@ void main() {
       host: '127.0.0.1',
       port: 14330,
       user: 'sa',
-      password: 'Knex_Test1!',
+      password: 'StrongPass123!',
       database: 'master',
-      encrypt: false,
+      encrypt: true,
       trustServerCertificate: true,
     );
   });

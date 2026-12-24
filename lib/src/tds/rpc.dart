@@ -150,6 +150,12 @@ class RpcRequest {
 
   static void _writeParam(TdsBuffer buf, String name, Object? value) {
     // ParamName: BVarChar — must include the '@' prefix to match the @params declaration.
+    // The length field is a single byte (BYTE = uint8), so "@name" is at most 128 UCS-2
+    // chars (256 bytes >> 1 = 128). Parameter names are "@" + name, so name ≤ 127 chars.
+    if (name.length > 127) {
+      throw ArgumentError.value(
+          name, 'name', 'Parameter name exceeds 127 characters (got ${name.length})');
+    }
     final nameBytes = _ucs2('@$name');
     buf.writeByte(nameBytes.length >> 1);
     buf.writeBytes(nameBytes);

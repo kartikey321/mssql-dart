@@ -8,7 +8,7 @@ import 'package:mssql/mssql.dart';
 const _host = '127.0.0.1';
 const _port = 14330;
 const _user = 'sa';
-const _password = 'Knex_Test1!';
+const _password = 'StrongPass123!';
 
 Future<MssqlConnection> openConn() => MssqlConnection.connect(
       host: _host,
@@ -16,7 +16,7 @@ Future<MssqlConnection> openConn() => MssqlConnection.connect(
       user: _user,
       password: _password,
       database: 'master',
-      encrypt: false,
+      encrypt: true,
       trustServerCertificate: true,
     );
 
@@ -27,7 +27,7 @@ MssqlPool openPool({int max = 3, Duration? acquireTimeout}) => MssqlPool(
         user: _user,
         password: _password,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         min: 0,
         max: max,
@@ -48,7 +48,7 @@ void main() {
           user: _user,
           password: 'definitely_wrong_password!',
           database: 'master',
-          encrypt: false,
+          encrypt: true,
           trustServerCertificate: true,
         ),
         throwsA(isA<MssqlException>()),
@@ -63,7 +63,7 @@ void main() {
           user: 'no_such_user',
           password: _password,
           database: 'master',
-          encrypt: false,
+          encrypt: true,
           trustServerCertificate: true,
         ),
         throwsA(isA<MssqlException>()),

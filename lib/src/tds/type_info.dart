@@ -301,6 +301,10 @@ class TypeInfo {
     final baseTypeId = await buf.readUint8();
     final propCount = await buf.readUint8();
     final valueLen = varLen - 2 - propCount;
+    if (valueLen < 0) {
+      throw StateError(
+          'Malformed sql_variant: varLen=$varLen propCount=$propCount → negative valueLen');
+    }
 
     switch (baseTypeId) {
       // ── No-metadata fixed-size types ────────────────────────────────────────

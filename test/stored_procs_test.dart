@@ -10,7 +10,7 @@ import 'package:mssql/mssql.dart';
 const _host = '127.0.0.1';
 const _port = 14330;
 const _user = 'sa';
-const _password = 'Knex_Test1!';
+const _password = 'StrongPass123!';
 
 late MssqlConnection conn;
 
@@ -22,7 +22,7 @@ void main() {
       user: _user,
       password: _password,
       database: 'master',
-      encrypt: false,
+      encrypt: true,
       trustServerCertificate: true,
     );
 
