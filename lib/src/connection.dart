@@ -348,13 +348,20 @@ class MssqlConnection {
 
     // TDS 8.0 strict starts TLS before any TDS packet. ALPN identifies the
     // SQL Server TDS 8.0 protocol during the TLS handshake.
-    _socket = await SecureSocket.connect(
-      _host,
-      _port,
-      timeout: _timeout,
-      supportedProtocols: const ['tds/8.0'],
-    );
-    _buf = TdsBuffer(_socket, secureTransport: true);
+    //
+    // Like the legacy bridge (_upgradeTls), SecureSocket's record sealing is
+    // asynchronous: a chained multi-packet write can have its next chunk
+    // written before the previous one is sealed into its own TLS record,
+    // which the server rejects (see RecordGate in tds/buf.dart). Route
+    // through the same kind of loopback — with no PRELOGIN-wrap handling,
+    // since strict mode has no such handshake phase — purely so
+    // finishPacket() can gate chained writes on a confirmed forwarded
+    // record instead of guessing with a fixed delay.
+    final (tls, gate, rawSocket) = await _bridgedStrictTls();
+    _socket = tls;
+    _rawTcpSocket = rawSocket; // retained so close() can tear down the bridge
+    _buf = TdsBuffer(tls, secureTransport: true);
+    _buf.recordGate = gate;
 
     await Prelogin.send(
       _buf,
@@ -374,6 +381,107 @@ class MssqlConnection {
     await _alignSealedStream();
     _connected = true;
     return this;
+  }
+
+  /// Sets up a loopback bridge purely so [RecordGate] can count TLS records
+  /// forwarded to the real server, then performs the strict-mode (TDS 8.0)
+  /// TLS handshake over it.
+  ///
+  /// Unlike [_upgradeTls], strict mode has no PRELOGIN-wrapped handshake
+  /// phase — TLS starts at byte 0 — so the bridge here does no TDS framing
+  /// at all; it only splits outgoing bytes on TLS record boundaries (same
+  /// 5-byte-header parsing as [_upgradeTls]'s forwardTlsRecords) so
+  /// finishPacket() has a real "this record left the building" signal
+  /// instead of guessing with a fixed delay. See RecordGate in tds/buf.dart
+  /// and the PR discussion on dart:io's SecureSocket having no equivalent
+  /// of Node's `tls.TLSSocket#setMaxSendFragment` / OpenSSL's
+  /// `SSL_set_max_send_fragment`, which is how other drivers (e.g. tedious)
+  /// avoid this class of race structurally instead of detecting it.
+  ///
+  /// DRAFT, NOT live-validated: builds clean and passes `dart analyze`,
+  /// and reuses the exact bridge/RecordGate mechanics already proven live
+  /// for the legacy path (see PR comment). Strict mode itself needs a
+  /// Windows SQL Server with a registry-configured certificate and
+  /// ForceEncryption/ForceStrictEncryption (see this project's own
+  /// `test-strict` CI job) — a plain Linux SQL Server container closes the
+  /// connection on a raw ClientHello, so this specific path could not be
+  /// exercised against a live server before opening this for review.
+  /// Needs maintainer review before merge — in particular whether bounding
+  /// the handshake with `_timeout` here matches the intent of
+  /// `SecureSocket.connect(..., timeout: _timeout)` closely enough, and
+  /// whether this duplication vs. unifying with [_upgradeTls] is the right
+  /// tradeoff.
+  Future<(SecureSocket, RecordGate, Socket)> _bridgedStrictTls() async {
+    final rawSocket = await Socket.connect(_host, _port, timeout: _timeout);
+
+    final loopServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final secSideFuture =
+        Socket.connect(InternetAddress.loopbackIPv4, loopServer.port);
+    final bridgeSide = await loopServer.first;
+    await loopServer.close();
+    final secSide = await secSideFuture;
+    for (final socket in [secSide, bridgeSide, rawSocket]) {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+    }
+
+    final gate = RecordGate();
+    Future<void> rawWrite = Future.value();
+    void writeRaw(List<int> data) {
+      final copy = Uint8List.fromList(data);
+      // HARDENING (draft, added after a live test over a real network
+      // stalled indefinitely): a real socket write/flush has no inherent
+      // bound, unlike the pure-loopback tests that validated this
+      // mechanism. Bound it so a stalled write fails fast and marks the
+      // connection dead instead of hanging the caller forever. The same
+      // gap exists in _upgradeTls's writeRaw (legacy path) - not fixed
+      // here to keep this patch's diff scoped to the strict path, but
+      // worth the same treatment there.
+      rawWrite = rawWrite.then((_) async {
+        rawSocket.add(copy);
+        await rawSocket.flush().timeout(_timeout);
+      }).catchError((Object e) {
+        _markDead();
+      });
+    }
+
+    final tlsOutBuf = BytesBuilder();
+    void forwardTlsRecords(List<int> data) {
+      tlsOutBuf.add(data);
+      var buf = tlsOutBuf.toBytes();
+      var i = 0;
+      while (buf.length - i >= 5) {
+        final recLen = buf[i + 3] * 256 + buf[i + 4];
+        if (buf.length - i < 5 + recLen) break;
+        writeRaw(Uint8List.fromList(buf.sublist(i, i + 5 + recLen)));
+        gate.recordForwarded();
+        i += 5 + recLen;
+      }
+      tlsOutBuf.clear();
+      tlsOutBuf.add(buf.sublist(i));
+    }
+
+    bridgeSide.listen(
+      forwardTlsRecords,
+      onError: (_) => rawSocket.destroy(),
+      onDone: () => rawSocket.destroy(),
+    );
+
+    // rawSocket -> bridgeSide: forward incoming bytes verbatim. No unwrap
+    // needed (unlike _upgradeTls's handshake phase) since strict mode has
+    // no PRELOGIN envelope at any point.
+    unawaited(rawSocket.listen(
+      bridgeSide.add,
+      onError: (_) => bridgeSide.destroy(),
+      onDone: () => bridgeSide.destroy(),
+    ).asFuture<void>().catchError((Object _) {}));
+
+    final tls = await SecureSocket.secure(
+      secSide,
+      host: _host,
+      supportedProtocols: const ['tds/8.0'],
+    ).timeout(_timeout);
+
+    return (tls, gate, rawSocket);
   }
 
   /// Performs the TDS-wrapped TLS handshake (ms-tds §2.1.1 PRELOGIN encryption).
