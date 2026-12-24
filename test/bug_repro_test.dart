@@ -310,33 +310,37 @@ group('C2', () {
   });
 });
 
-// ── C3: _bridgeReadLoop readChunk() calls have no timeout ────────────────────
+// ── C3: TdsBuffer.beginRead() has no timeout — hangs forever if server silent ──
 
 group('C3', () {
   test(
-      'query() times out instead of hanging when server stops sending mid-stream',
+      'connect() throws TimeoutException when server accepts TCP but never sends PRELOGIN response',
       () async {
-    // This test is a documentation test: a full reproduction requires a TLS-
-    // capable mock server, which is infeasible in a unit test.  The expected
-    // behavior after the fix is documented here.
+    // Bug: _readNextPacket() calls readChunk() with no timeout; a server that
+    // accepts the TCP connection but never sends a PRELOGIN response silently
+    // hangs connect() forever.
     //
-    // Scenario: server accepted TLS, sent partial column data (5-byte TLS header)
-    // then went silent.  _bridgeReadLoop readChunk(payloadLen) blocks forever.
-    // Fix: each readChunk is wrapped in .timeout(_timeout); the timeout fires,
-    // sets abnormal=true, _markDead() is called, the next query() throws quickly.
-    //
-    // For now, verify the basic property that the library has a timeout parameter
-    // that is threaded through the connection.
-    // Use expectLater + await so the Future rejection is properly tracked.
+    // Fix: TdsBuffer stores a readTimeout set from _timeout; beginRead() passes
+    // it to _readNextPacket() which applies .timeout() to the first readChunk.
+
+    // Loopback server: accept TCP, read (and discard) client PRELOGIN to drain
+    // the kernel buffer, then go silent — never send a response.
+    final loopServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    unawaited(loopServer.first.then((client) {
+      client.listen((_) {}); // drain incoming; never send anything back
+    }));
+    addTearDown(loopServer.close);
+
     await expectLater(
       MssqlConnection.connect(
         host: '127.0.0.1',
-        port: 19999, // nothing listening → fast refusal
+        port: loopServer.port,
         user: 'sa',
-        password: 'password',
-        timeout: const Duration(milliseconds: 200),
+        password: 'any',
+        encrypt: false, // plain TDS so no TLS setup complicates the flow
+        timeout: const Duration(milliseconds: 300),
       ),
-      throwsA(anything),
+      throwsA(isA<TimeoutException>()),
     );
   });
 });

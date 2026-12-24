@@ -206,14 +206,27 @@ class TdsBuffer {
 
   // ── Read API ───────────────────────────────────────────────────────────────
 
+  /// Per-operation read timeout, applied to the first readChunk of each
+  /// server message. Null means no timeout (used during idle time).
+  Duration? _readTimeout;
+
+  set readTimeout(Duration? t) => _readTimeout = t;
+
   /// Read the next TDS packet off the wire and fill [_rbuf].
   ///
   /// With [carry], bytes not yet consumed from the current packet are kept in
   /// front of the new packet's body. Tokens are not aligned to packet
   /// boundaries, so a multi-byte field can straddle two packets and must not
   /// lose its leading bytes.
-  Future<void> _readNextPacket({bool carry = false}) async {
-    final hdr = await _reader.readChunk(headerSize);
+  ///
+  /// [timeout] applies only to the first read (time-to-first-byte from
+  /// server); subsequent continuation packets in the same message have no
+  /// timeout since the server is already streaming.
+  Future<void> _readNextPacket({bool carry = false, Duration? timeout}) async {
+    final hdrChunk = _reader.readChunk(headerSize);
+    final hdr = timeout != null
+        ? await hdrChunk.timeout(timeout)
+        : await hdrChunk;
     if (hdr.length < headerSize) {
       throw StateError('Connection closed mid-header');
     }
@@ -246,8 +259,11 @@ class TdsBuffer {
   }
 
   /// Begin reading a new server message; returns the packet type of the first packet.
+  ///
+  /// Applies [_readTimeout] to the first readChunk so a silent server stall
+  /// throws [TimeoutException] instead of hanging forever.
   Future<int> beginRead() async {
-    await _readNextPacket();
+    await _readNextPacket(timeout: _readTimeout);
     return _rPacketType;
   }
 

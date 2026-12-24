@@ -303,7 +303,8 @@ class MssqlConnection {
     try {
     // 1. TCP
     _socket = await Socket.connect(_host, _port, timeout: _timeout);
-    _buf = TdsBuffer(_socket);
+    _buf = TdsBuffer(_socket)
+      ..readTimeout = _timeout;
 
     // 2. PRELOGIN
     // encryptNotSupported (0x02) = client cannot do TLS → server skips it.
@@ -376,8 +377,9 @@ class MssqlConnection {
     final (tls, gate, rawSocket) = await _bridgedStrictTls();
     _socket = tls;
     _rawTcpSocket = rawSocket; // retained so close() can tear down the bridge
-    _buf = TdsBuffer(tls, secureTransport: true);
-    _buf.recordGate = gate;
+    _buf = TdsBuffer(tls, secureTransport: true)
+      ..readTimeout = _timeout
+      ..recordGate = gate;
 
     await Prelogin.send(
       _buf,
