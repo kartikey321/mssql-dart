@@ -83,7 +83,7 @@ jobs:
         image: ${{ matrix.image }}
         env:
           ACCEPT_EULA: "Y"
-          MSSQL_SA_PASSWORD: "Knex_Test1!"
+          MSSQL_SA_PASSWORD: "StrongPass123!"
           MSSQL_PID: Developer
         ports:
           # Tests hardcode 127.0.0.1:14330; map host 14330 → container 1433
@@ -118,7 +118,7 @@ jobs:
                   host: '127.0.0.1',
                   port: 14330,
                   user: 'sa',
-                  password: 'Knex_Test1!',
+                  password: 'StrongPass123!',
                   database: 'master',
                   encrypt: false,
                 );
@@ -172,7 +172,7 @@ jobs:
         uses: tediousjs/setup-sqlserver@v4
         with:
           sqlserver-version: ${{ matrix.mssql-version }}
-          sa-password: "Knex_Test1!"
+          sa-password: "StrongPass123!"
 
       # Tests expect 127.0.0.1:14330 (see the Linux job); move the default
       # instance's TCP port there.
@@ -206,7 +206,7 @@ jobs:
                   host: '127.0.0.1',
                   port: 14330,
                   user: 'sa',
-                  password: 'Knex_Test1!',
+                  password: 'StrongPass123!',
                   database: 'master',
                   encrypt: false,
                 );
@@ -263,7 +263,7 @@ jobs:
         uses: tediousjs/setup-sqlserver@v4
         with:
           sqlserver-version: ${{ matrix.mssql-version }}
-          sa-password: "Knex_Test1!"
+          sa-password: "StrongPass123!"
 
       - name: Configure certificate, TCP port and strict encryption
         shell: powershell
@@ -328,7 +328,7 @@ jobs:
                   host: 'localhost',
                   port: 14330,
                   user: 'sa',
-                  password: 'Knex_Test1!',
+                  password: 'StrongPass123!',
                   database: 'master',
                   encryptMode: MssqlEncryptMode.strict,
                   timeout: const Duration(seconds: 10),
