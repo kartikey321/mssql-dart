@@ -5,6 +5,7 @@
 ### Fixed
 
 * Encrypted connections over the legacy (PRELOGIN-wrapped) TLS bridge no longer get reset by the server on multi-packet requests on slower devices (seen on Android with large parameters, e.g. a ~500 KB `nvarchar(max)` value). Chained TDS packets relied on a fixed 1 ms delay to be sealed into separate TLS records; when the SSL filter had not sealed a packet yet, the next one joined it in the same record. Each packet now waits until the bridge has forwarded its record (`RecordGate`, bounded by a timeout), and the bridge sockets use `tcpNoDelay` so these small writes are not held back by Nagle's algorithm.
+* Strict TDS 8.0 encryption (`MssqlEncryptMode.strict`) had the identical race: `_openStrict()` built its `TdsBuffer` without a `RecordGate`, so chained large writes over strict mode could still be rejected by the server under load. Strict connections now route through a loopback purely so `RecordGate` has a real forwarded-record signal to gate on, the same mechanism the legacy bridge uses (no PRELOGIN wrap/unwrap needed here, since strict mode has no such handshake phase). The bridge's outbound write is also now bounded by the connection timeout, so a stalled write fails fast instead of hanging indefinitely.
 
 ## 0.2.0
 

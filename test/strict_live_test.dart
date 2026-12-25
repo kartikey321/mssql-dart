@@ -10,7 +10,7 @@ import 'package:test/test.dart';
 //
 //   MSSQL_STRICT_HOST    hostname matching the certificate, e.g. localhost
 //   MSSQL_STRICT_PORT    default 14330
-//   MSSQL_STRICT_USER / MSSQL_STRICT_PASSWORD   default sa / Knex_Test1!
+//   MSSQL_STRICT_USER / MSSQL_STRICT_PASSWORD   default sa / StrongPass123!
 //   MSSQL_STRICT_FORCED  "true" if the server rejects non-strict clients
 
 final Map<String, String> _envMap = Platform.environment;
@@ -20,7 +20,7 @@ Future<MssqlConnection> _connect({String? database}) => MssqlConnection.connect(
       host: _host!,
       port: int.parse(_envMap['MSSQL_STRICT_PORT'] ?? '14330'),
       user: _envMap['MSSQL_STRICT_USER'] ?? 'sa',
-      password: _envMap['MSSQL_STRICT_PASSWORD'] ?? 'Knex_Test1!',
+      password: _envMap['MSSQL_STRICT_PASSWORD'] ?? 'StrongPass123!',
       database: database ?? 'master',
       encryptMode: MssqlEncryptMode.strict,
     );
@@ -126,7 +126,7 @@ void main() {
           host: _host!,
           port: int.parse(_envMap['MSSQL_STRICT_PORT'] ?? '14330'),
           user: 'sa',
-          password: _envMap['MSSQL_STRICT_PASSWORD'] ?? 'Knex_Test1!',
+          password: _envMap['MSSQL_STRICT_PASSWORD'] ?? 'StrongPass123!',
           encrypt: true,
           trustServerCertificate: true,
           timeout: const Duration(seconds: 10),

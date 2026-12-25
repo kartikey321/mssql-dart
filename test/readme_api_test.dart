@@ -8,7 +8,7 @@ import 'package:mssql/mssql.dart';
 const _host = '127.0.0.1';
 const _port = 14330;
 const _user = 'sa';
-const _pass = 'Knex_Test1!';
+const _pass = 'StrongPass123!';
 
 Future<MssqlConnection> openConn() => MssqlConnection.connect(
       host: _host,
@@ -16,7 +16,7 @@ Future<MssqlConnection> openConn() => MssqlConnection.connect(
       user: _user,
       password: _pass,
       database: 'master',
-      encrypt: false,
+      encrypt: true,
       trustServerCertificate: true,
     );
 
@@ -31,7 +31,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         timeout: const Duration(seconds: 30),
       );
@@ -307,7 +307,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         min: 1,
         max: 5,
@@ -326,7 +326,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         min: 1,
         max: 3,
@@ -344,7 +344,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       final result = await pool.query('SELECT @id AS v', {'id': 42});
@@ -359,7 +359,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       final n = await pool.execute('SELECT 1');
@@ -374,7 +374,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       final multi = await pool.queryMultiple('SELECT 1 AS a; SELECT 2 AS b');
@@ -390,7 +390,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       final rows = <int>[];
@@ -409,7 +409,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       await pool.execute(
@@ -431,7 +431,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       final conn = await pool.acquire();
@@ -449,7 +449,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
         max: 1,
       ));
@@ -469,7 +469,7 @@ void main() {
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
         trustServerCertificate: true,
       ));
       await pool.close();
@@ -573,14 +573,15 @@ void main() {
   // ── TLS / encryption ────────────────────────────────────────────────────────
 
   group('TLS encryption', () {
-    test('encrypt:false connects to local container', () async {
+    test('encrypt:true connects to local container', () async {
       final conn = await MssqlConnection.connect(
         host: _host,
         port: _port,
         user: _user,
         password: _pass,
         database: 'master',
-        encrypt: false,
+        encrypt: true,
+        trustServerCertificate: true,
       );
       expect(conn.isOpen, isTrue);
       await conn.close();

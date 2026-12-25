@@ -94,6 +94,14 @@ class TokenStream {
               packetSize: packetSize,
             );
           }
+        // SSPI (Windows auth) and FedAuthInfo (Azure AD) tokens during login:
+        // skip the payload length-prefixed data and continue processing.
+        case tokenSSPI:
+          final sspiLen = await _buf.readUint16LE();
+          await _buf.readBytes(sspiLen);
+        case tokenFedAuthInfo:
+          final fedLen = await _buf.readUint32LE();
+          await _buf.readBytes(fedLen);
         default:
           throw StateError(
               'Unexpected token 0x${tok.toRadixString(16)} during login');
@@ -284,7 +292,14 @@ class TokenStream {
   Future<String> _readLoginAck() async {
     final length = await _buf.readUint16LE();
     final data = await _buf.readBytes(length);
+    if (data.length < 6) {
+      throw StateError('LoginAck payload too short: ${data.length} < 6');
+    }
     final nameLen = data[5];
+    final minLen = 6 + nameLen * 2;
+    if (data.length < minLen) {
+      throw StateError('LoginAck payload too short for server name: ${data.length} < $minLen');
+    }
     final nameBytes = data.sublist(6, 6 + nameLen * 2);
     final name = String.fromCharCodes(
       [

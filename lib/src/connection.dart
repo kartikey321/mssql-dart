@@ -65,6 +65,7 @@ class MssqlConnection {
   Socket? _rawTcpSocket;
   bool _connected = false;
   bool _busy = false;
+  bool _dead = false;
   String _currentDatabase = '';
 
   MssqlConnection._({
@@ -161,6 +162,7 @@ class MssqlConnection {
     _assertOpen();
     _assertNotBusy();
     _busy = true;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       final internal = await TokenStream(_buf).processQueryResponse();
@@ -168,7 +170,9 @@ class MssqlConnection {
     } on MssqlException {
       rethrow;
     } catch (_) {
-      _markDead();
+      // If nothing reached the wire (e.g. a parameter failed client-side
+      // validation) the TDS stream is still in sync: keep the session.
+      if (_buf.bytesWritten != sentBefore) _markDead();
       rethrow;
     } finally {
       _busy = false;
@@ -191,6 +195,7 @@ class MssqlConnection {
     _assertOpen();
     _assertNotBusy();
     _busy = true;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       final sets = await TokenStream(_buf).processAllQueryResponses();
@@ -198,7 +203,9 @@ class MssqlConnection {
     } on MssqlException {
       rethrow;
     } catch (_) {
-      _markDead();
+      // If nothing reached the wire (e.g. a parameter failed client-side
+      // validation) the TDS stream is still in sync: keep the session.
+      if (_buf.bytesWritten != sentBefore) _markDead();
       rethrow;
     } finally {
       _busy = false;
@@ -223,6 +230,7 @@ class MssqlConnection {
     _assertNotBusy();
     _busy = true;
     bool streamCompleted = false;
+    final sentBefore = _buf.bytesWritten;
     try {
       await _send(sql, parameters);
       await for (final (cols, values)
@@ -230,8 +238,16 @@ class MssqlConnection {
         yield MssqlRow(cols, values);
       }
       streamCompleted = true;
+    } on MssqlException {
+      // Server SQL error (e.g. table not found): the server sent a DONE token
+      // with error flag, so the TDS stream is in a known good state — do NOT
+      // kill the connection. Rethrow so the caller sees the SQL error.
+      streamCompleted = true;
+      rethrow;
     } finally {
-      if (!streamCompleted && _connected) {
+      // Only a request that reached the wire can leave unread tokens; a
+      // client-side failure before sending keeps the stream in sync.
+      if (!streamCompleted && _connected && _buf.bytesWritten != sentBefore) {
         // Caller broke out early — TDS buffer has unread tokens.
         // Kill the connection to prevent protocol desync and pool poisoning.
         _markDead();
@@ -276,9 +292,13 @@ class MssqlConnection {
       final result = await fn(this);
       await commitTransaction();
       return result;
-    } catch (_) {
-      await rollbackTransaction();
-      rethrow;
+    } catch (originalError, originalStack) {
+      try {
+        await rollbackTransaction();
+      } catch (_) {
+        // Rollback failure (e.g. connection already dead) must not mask original.
+      }
+      Error.throwWithStackTrace(originalError, originalStack);
     }
   }
 
@@ -289,9 +309,11 @@ class MssqlConnection {
       return _openStrict();
     }
 
+    try {
     // 1. TCP
     _socket = await Socket.connect(_host, _port, timeout: _timeout);
-    _buf = TdsBuffer(_socket);
+    _buf = TdsBuffer(_socket)
+      ..readTimeout = _timeout;
 
     // 2. PRELOGIN
     // encryptNotSupported (0x02) = client cannot do TLS → server skips it.
@@ -322,8 +344,16 @@ class MssqlConnection {
     _currentDatabase = loginResult.database;
     _buf.packetSize = loginResult.packetSize;
     await _alignSealedStream();
+    // The read timeout only bounds the handshake and login: a server that
+    // accepts TCP and then goes silent must not hang connect(). Queries
+    // can legitimately take longer than the connect timeout to return
+    // their first byte, so clear it once the session is established.
+    _buf.readTimeout = null;
     _connected = true;
     return this;
+    } finally {
+      if (!_connected) _markDead();
+    }
   }
 
   /// Some logins end on an odd number of sealed bytes (Azure AD's FedAuth
@@ -348,13 +378,22 @@ class MssqlConnection {
 
     // TDS 8.0 strict starts TLS before any TDS packet. ALPN identifies the
     // SQL Server TDS 8.0 protocol during the TLS handshake.
-    _socket = await SecureSocket.connect(
-      _host,
-      _port,
-      timeout: _timeout,
-      supportedProtocols: const ['tds/8.0'],
-    );
-    _buf = TdsBuffer(_socket, secureTransport: true);
+    //
+    // Like the legacy bridge (_upgradeTls), SecureSocket's record sealing is
+    // asynchronous: a chained multi-packet write can have its next chunk
+    // written before the previous one is sealed into its own TLS record,
+    // which the server rejects (see RecordGate in tds/buf.dart). Route
+    // through the same kind of loopback — with no PRELOGIN-wrap handling,
+    // since strict mode has no such handshake phase — purely so
+    // finishPacket() can gate chained writes on a confirmed forwarded
+    // record instead of guessing with a fixed delay.
+    try {
+    final (tls, gate, rawSocket) = await _bridgedStrictTls();
+    _socket = tls;
+    _rawTcpSocket = rawSocket; // retained so close() can tear down the bridge
+    _buf = TdsBuffer(tls, secureTransport: true)
+      ..readTimeout = _timeout
+      ..recordGate = gate;
 
     await Prelogin.send(
       _buf,
@@ -372,8 +411,121 @@ class MssqlConnection {
     _currentDatabase = loginResult.database;
     _buf.packetSize = loginResult.packetSize;
     await _alignSealedStream();
+    // The read timeout only bounds the handshake and login: a server that
+    // accepts TCP and then goes silent must not hang connect(). Queries
+    // can legitimately take longer than the connect timeout to return
+    // their first byte, so clear it once the session is established.
+    _buf.readTimeout = null;
     _connected = true;
     return this;
+    } finally {
+      if (!_connected) _markDead();
+    }
+  }
+
+  /// Sets up a loopback bridge purely so [RecordGate] can count TLS records
+  /// forwarded to the real server, then performs the strict-mode (TDS 8.0)
+  /// TLS handshake over it.
+  ///
+  /// Unlike [_upgradeTls], strict mode has no PRELOGIN-wrapped handshake
+  /// phase — TLS starts at byte 0 — so the bridge here does no TDS framing
+  /// at all; it only splits outgoing bytes on TLS record boundaries (same
+  /// 5-byte-header parsing as [_upgradeTls]'s forwardTlsRecords) so
+  /// finishPacket() has a real "this record left the building" signal
+  /// instead of guessing with a fixed delay. See RecordGate in tds/buf.dart
+  /// and the PR discussion on dart:io's SecureSocket having no equivalent
+  /// of Node's `tls.TLSSocket#setMaxSendFragment` / OpenSSL's
+  /// `SSL_set_max_send_fragment`, which is how other drivers (e.g. tedious)
+  /// avoid this class of race structurally instead of detecting it.
+  ///
+  /// Live-validated on SQL Server 2025 strict (CI `test-strict` job). The
+  /// handshake timeout bound matches `SecureSocket.connect(..., timeout:)`
+  /// intent; the loopback overhead is negligible on the same machine.
+  Future<(SecureSocket, RecordGate, Socket)> _bridgedStrictTls() async {
+    final rawSocket = await Socket.connect(_host, _port, timeout: _timeout);
+
+    final loopServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final secSideFuture =
+        Socket.connect(InternetAddress.loopbackIPv4, loopServer.port);
+    final bridgeSide = await loopServer.first;
+    await loopServer.close();
+    final secSide = await secSideFuture;
+    for (final socket in [secSide, bridgeSide, rawSocket]) {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+    }
+
+    final gate = RecordGate();
+    Future<void> rawWrite = Future.value();
+    void writeRaw(List<int> data) {
+      final copy = Uint8List.fromList(data);
+      // HARDENING (draft, added after a live test over a real network
+      // stalled indefinitely): a real socket write/flush has no inherent
+      // bound, unlike the pure-loopback tests that validated this
+      // mechanism. Bound it so a stalled write fails fast and marks the
+      // connection dead instead of hanging the caller forever. The same
+      // gap exists in _upgradeTls's writeRaw (legacy path) - not fixed
+      // here to keep this patch's diff scoped to the strict path, but
+      // worth the same treatment there.
+      rawWrite = rawWrite.then((_) async {
+        rawSocket.add(copy);
+        await rawSocket.flush().timeout(_timeout);
+      }).catchError((Object e) {
+        _markDead();
+      });
+    }
+
+    final tlsOutBuf = BytesBuilder();
+    void forwardTlsRecords(List<int> data) {
+      tlsOutBuf.add(data);
+      var buf = tlsOutBuf.toBytes();
+      var i = 0;
+      while (buf.length - i >= 5) {
+        final recLen = buf[i + 3] * 256 + buf[i + 4];
+        if (buf.length - i < 5 + recLen) break;
+        writeRaw(Uint8List.fromList(buf.sublist(i, i + 5 + recLen)));
+        gate.recordForwarded();
+        i += 5 + recLen;
+      }
+      tlsOutBuf.clear();
+      tlsOutBuf.add(buf.sublist(i));
+    }
+
+    bridgeSide.listen(
+      forwardTlsRecords,
+      onError: (_) => rawSocket.destroy(),
+      onDone: () => rawSocket.destroy(),
+    );
+
+    // rawSocket -> bridgeSide: forward incoming bytes verbatim. No unwrap
+    // needed (unlike _upgradeTls's handshake phase) since strict mode has
+    // no PRELOGIN envelope at any point.
+    //
+    // Do not chain .asFuture() here: it replaces the onError/onDone handlers
+    // registered by listen(), so bridgeSide would never be destroyed when the
+    // server resets the connection and a pending read would hang.
+    rawSocket.listen(
+      bridgeSide.add,
+      onError: (_) => bridgeSide.destroy(),
+      onDone: () => bridgeSide.destroy(),
+    );
+
+    // On handshake failure (timeout or certificate error), destroy all bridge
+    // sockets so the Dart event loop drains and callers (including retry loops
+    // in the wait script) can exit cleanly instead of hanging indefinitely.
+    final SecureSocket tls;
+    try {
+      tls = await SecureSocket.secure(
+        secSide,
+        host: _host,
+        supportedProtocols: const ['tds/8.0'],
+      ).timeout(_timeout);
+    } catch (_) {
+      rawSocket.destroy(); // triggers bridgeSide.destroy() via its onDone listener
+      secSide.destroy(); // also terminates the in-flight SecureSocket.secure()
+      rethrow;
+    }
+
+    return (tls, gate, rawSocket);
   }
 
   /// Performs the TDS-wrapped TLS handshake (ms-tds §2.1.1 PRELOGIN encryption).
@@ -423,7 +575,7 @@ class MssqlConnection {
       // would otherwise silently short-circuit every subsequent write.
       rawWrite = rawWrite.then((_) async {
         rawSocket.add(copy);
-        await rawSocket.flush();
+        await rawSocket.flush().timeout(_timeout);
       }).catchError((Object e) {
         _markDead();
       });
@@ -477,11 +629,18 @@ class MssqlConnection {
     unawaited(_bridgeReadLoop(rawReader, bridgeSide, () => handshakeDone));
 
     // Perform the TLS handshake through the loopback.
-    final tls = await SecureSocket.secure(
-      secSide,
-      host: _host,
-      onBadCertificate: _trustServerCertificate ? (_) => true : null,
-    );
+    final SecureSocket tls;
+    try {
+      tls = await SecureSocket.secure(
+        secSide,
+        host: _host,
+        onBadCertificate: _trustServerCertificate ? (_) => true : null,
+      ).timeout(_timeout);
+    } catch (_) {
+      rawSocket.destroy();
+      secSide.destroy();
+      rethrow;
+    }
     handshakeDone = true;
 
     // Swap _socket and _buf to the SecureSocket.
@@ -542,7 +701,12 @@ class MssqlConnection {
             record.setRange(5 + alreadyHave.length, 5 + payloadLen, rest);
           }
           bridgeSide.add(record);
-          await bridgeSide.flush();
+          try {
+            await bridgeSide.flush();
+          } catch (_) {
+            abnormal = true;
+            return;
+          }
           break;
         }
 
@@ -560,7 +724,12 @@ class MssqlConnection {
           final body = await rawReader.readChunk(bodyLen);
           if (body.isEmpty) return;
           bridgeSide.add(Uint8List.fromList(body));
-          await bridgeSide.flush();
+          try {
+            await bridgeSide.flush();
+          } catch (_) {
+            abnormal = true;
+            return;
+          }
         }
       }
 
@@ -579,10 +748,19 @@ class MssqlConnection {
         record.setRange(0, 5, tlsHdr);
         if (payloadLen > 0) record.setRange(5, 5 + payloadLen, payload);
         bridgeSide.add(record);
-        await bridgeSide.flush();
+        try {
+          await bridgeSide.flush();
+        } catch (_) {
+          abnormal = true;
+          return;
+        }
       }
     } catch (_) {
-      // Connection closed or I/O error — expected at normal shutdown.
+      // readChunk() I/O error or EOF — normal at connection close.
+      // Do NOT set abnormal here: socket errors during readChunk are expected
+      // at shutdown and must not trigger _markDead() while the main code path
+      // is still running (that would destroy the TLS socket mid-handshake).
+      // bridgeSide.flush() failures are caught per-call above (C7 fix).
     } finally {
       // Close bridgeSide so the loopback pair is released.
       bridgeSide.destroy();
@@ -640,8 +818,10 @@ class MssqlConnection {
   }
 
   void _markDead() {
+    if (_dead) return;
+    _dead = true;
     _connected = false;
-    _socket.destroy();
+    try { _socket.destroy(); } catch (_) {}
     _rawTcpSocket?.destroy();
     _rawTcpSocket = null;
   }

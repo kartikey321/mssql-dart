@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'connection.dart';
 import 'exception.dart';
 import 'result.dart';
@@ -276,8 +278,18 @@ class MssqlPool {
 
   void _discard(MssqlConnection conn) {
     _total--;
-    if (conn.isOpen) conn.close();
+    if (conn.isOpen) unawaited(conn.close().catchError((_) {}));
   }
+
+  // ── Test hooks (do not call in production code) ──────────────────────────
+
+  /// Exposes the current number of idle connections for testing [_reapIdle].
+  @visibleForTesting
+  int get idleCount => _idle.length;
+
+  /// Calls [_reapIdle] immediately, bypassing the 10-second timer.
+  @visibleForTesting
+  void reapIdleForTest() => _reapIdle();
 
   void _startIdleTimer() {
     _idleTimer =
@@ -287,13 +299,14 @@ class MssqlPool {
   void _reapIdle() {
     final cutoff = DateTime.now().subtract(config.idleTimeout);
     final toKeep = <_IdleEntry>[];
+    int remaining = _idle.length;
     for (final entry in _idle) {
-      final overMin = (_idle.length - toKeep.length) > config.min;
-      if (overMin && entry.idleSince.isBefore(cutoff)) {
+      if (remaining > config.min && entry.idleSince.isBefore(cutoff)) {
         _discard(entry.connection);
       } else {
         toKeep.add(entry);
       }
+      remaining--;
     }
     _idle
       ..clear()

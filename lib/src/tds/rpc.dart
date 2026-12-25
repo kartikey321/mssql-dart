@@ -51,9 +51,13 @@ class RpcRequest {
   ) async {
     int? padLen;
     if (buf.tlsWrapAware) {
-      _buildExecuteSql(buf, sql, parameters, padLen: 0);
-      // Any byte count is representable, so alignment is always reachable.
-      padLen = buf.tlsAlignPadBytes(buf.pendingPayloadBytes, step: 1) ?? 0;
+      // Probe with padLen=1 (not 0) so the actual padLen = 1+delta is always
+      // ≥1. padLen=0 would write a zero-length PLP whose chunk-size field is
+      // 0x00000000 — which is the PLP terminator value — causing the real
+      // terminator to spill into the stream as a ghost parameter with
+      // type=0x00, triggering SQL Server error 8009.
+      _buildExecuteSql(buf, sql, parameters, padLen: 1);
+      padLen = 1 + (buf.tlsAlignPadBytes(buf.pendingPayloadBytes, step: 1) ?? 0);
     }
     _buildExecuteSql(buf, sql, parameters, padLen: padLen);
     await buf.finishPacket(packRPCRequest);
@@ -150,6 +154,12 @@ class RpcRequest {
 
   static void _writeParam(TdsBuffer buf, String name, Object? value) {
     // ParamName: BVarChar — must include the '@' prefix to match the @params declaration.
+    // The length field is a single byte (BYTE = uint8), so "@name" is at most 128 UCS-2
+    // chars (256 bytes >> 1 = 128). Parameter names are "@" + name, so name ≤ 127 chars.
+    if (name.length > 127) {
+      throw ArgumentError.value(
+          name, 'name', 'Parameter name exceeds 127 characters (got ${name.length})');
+    }
     final nameBytes = _ucs2('@$name');
     buf.writeByte(nameBytes.length >> 1);
     buf.writeBytes(nameBytes);
@@ -260,11 +270,19 @@ class RpcRequest {
   static void _writeBinaryParam(TdsBuffer buf, Uint8List data) {
     buf.writeByte(typeBigVarBin);
     buf.writeUint16LE(0xFFFF); // MAX
-    // PLP form
-    buf.writeUint64LE(data.length);
-    buf.writeUint32LE(data.length);
-    buf.writeBytes(data);
-    buf.writeUint32LE(plpTerminator);
+    // PLP form (ms-tds §2.2.5.2.3): a PLP_CHUNK must contain ≥1 byte;
+    // chunk_size=0 is the PLP terminator value, not an empty chunk. Use
+    // UNKNOWN_PLP_LEN + terminator for empty blobs (matches go-mssqldb /
+    // tedious).
+    if (data.isEmpty) {
+      buf.writeUint64LE(unknownPlpLen); // 0xFFFFFFFFFFFFFFFE
+      buf.writeUint32LE(plpTerminator);
+    } else {
+      buf.writeUint64LE(data.length);
+      buf.writeUint32LE(data.length); // single chunk
+      buf.writeBytes(data);
+      buf.writeUint32LE(plpTerminator);
+    }
   }
 
   static void _writeCollation(TdsBuffer buf) {

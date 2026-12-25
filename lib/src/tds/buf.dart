@@ -29,6 +29,7 @@ class TdsBuffer {
   // through a SecureSocket; _sealedBytes counts plaintext bytes added to it.
   bool _tlsWrapAware;
   int _sealedBytes = 0;
+  int _bytesWritten = 0;
 
   /// Set by the legacy TLS bridge (see [RecordGate]); `null` on plain and
   /// strict-TLS connections, which fall back to a fixed delay.
@@ -138,6 +139,7 @@ class TdsBuffer {
       final recordsBefore = gate?.count ?? 0;
       _socket.add(pkt);
       _sealedBytes += pkt.length;
+      _bytesWritten += pkt.length;
       await _socket.flush();
       if (_tlsWrapAware && !isLast && gate != null) {
         // Wait until the bridge has forwarded this packet's sealed record
@@ -173,6 +175,12 @@ class TdsBuffer {
   /// ends aligned to TLS record wrap boundaries.
   int get sealedBytes => _sealedBytes;
 
+  /// Total bytes handed to the socket over this buffer's lifetime. Unlike
+  /// [sealedBytes] it is never reset, so a caller can compare it before and
+  /// after a request to tell whether any part of the request reached the
+  /// wire (if not, the TDS stream is still in sync).
+  int get bytesWritten => _bytesWritten;
+
   /// Bytes accumulated for the message currently being built (excluding the
   /// reserved packet header). Used to measure a message before sending.
   int get pendingPayloadBytes => _wbuf.length - headerSize;
@@ -206,14 +214,27 @@ class TdsBuffer {
 
   // ── Read API ───────────────────────────────────────────────────────────────
 
+  /// Per-operation read timeout, applied to the first readChunk of each
+  /// server message. Null means no timeout (used during idle time).
+  Duration? _readTimeout;
+
+  set readTimeout(Duration? t) => _readTimeout = t;
+
   /// Read the next TDS packet off the wire and fill [_rbuf].
   ///
   /// With [carry], bytes not yet consumed from the current packet are kept in
   /// front of the new packet's body. Tokens are not aligned to packet
   /// boundaries, so a multi-byte field can straddle two packets and must not
   /// lose its leading bytes.
-  Future<void> _readNextPacket({bool carry = false}) async {
-    final hdr = await _reader.readChunk(headerSize);
+  ///
+  /// [timeout] applies only to the first read (time-to-first-byte from
+  /// server); subsequent continuation packets in the same message have no
+  /// timeout since the server is already streaming.
+  Future<void> _readNextPacket({bool carry = false, Duration? timeout}) async {
+    final hdrChunk = _reader.readChunk(headerSize);
+    final hdr = timeout != null
+        ? await hdrChunk.timeout(timeout)
+        : await hdrChunk;
     if (hdr.length < headerSize) {
       throw StateError('Connection closed mid-header');
     }
@@ -221,8 +242,13 @@ class TdsBuffer {
     _rPacketType = hdr[0];
     final status = hdr[1];
     final size = (hdr[2] << 8) | hdr[3];
-    _rFinal = (status & statusEOM) != 0;
 
+    if (size < headerSize) {
+      throw StateError('Malformed TDS packet: size=$size < headerSize=$headerSize');
+    }
+    // Assign _rFinal only after the size guard so a malformed packet does not
+    // leave stale state visible if the caller somehow catches the StateError.
+    _rFinal = (status & statusEOM) != 0;
     final bodyLen = size - headerSize;
     final body = bodyLen > 0
         ? Uint8List.fromList(await _reader.readChunk(bodyLen))
@@ -241,8 +267,11 @@ class TdsBuffer {
   }
 
   /// Begin reading a new server message; returns the packet type of the first packet.
+  ///
+  /// Applies [_readTimeout] to the first readChunk so a silent server stall
+  /// throws [TimeoutException] instead of hanging forever.
   Future<int> beginRead() async {
-    await _readNextPacket();
+    await _readNextPacket(timeout: _readTimeout);
     return _rPacketType;
   }
 
